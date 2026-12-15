@@ -23,10 +23,13 @@
  * 本行是纯主机平面：不依赖任何 preset。全局生效范围含所有会话与子代理
  * （Round 3 已与用户确认）。
  *
- * 兼容性：0.1.7-alpha.2 起、0.3.0 之前（peer 范围 >=0.1.7-alpha.2 <0.3.0-0，
- * 已在 0.1.7-alpha.2 / 0.1.7-rc.1 / 0.2.0-rc.2 上验证）。0.1.5 及更早版本的
- * `ctx.settings.register/get` 命名空间 API 已被移除，本插件不再支持那些版本。
- * 0.2.0 未改动本插件用到的接口，故仅放宽 peer 范围；0.3.0 仍拦住。
+ * 兼容性：0.3.0-rc.2 起、0.4.0 之前（engines.dsh: ^0.3.0-rc.2，
+ * 已在 0.3.0-rc.2 上验证）。0.3.0 起由 engines.dsh 单独决定安装/启动兼容性，
+ * peerDependencies 不再参与判定。0.2.x 及更早版本不再支持。
+ *
+ * 0.3.0 的工具执行主机模型：未声明 host 的工具只在本地主机运行，指向其他
+ * 主机的调用会以 HOST_UNSUPPORTED 失败；本插件的工具只读写 Host 侧 profile
+ * 配置，不依赖会话的执行主机，因此全部声明为 'independent'。
  */
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -181,9 +184,11 @@ export function apply(ctx, config) {
     description: CARD_AUTHORING_SKILL_DESCRIPTION,
     whenToUse: CARD_AUTHORING_SKILL_WHEN_TO_USE,
     content: CARD_AUTHORING_SKILL_CONTENT,
+    source: 'runtime',
   })
 
   // ── 全局工具（模式门控：开关关闭时 switch 软禁用） ────────────────────────
+  // host: 'independent'：只操作 Host 侧角色库配置，与会话绑定的执行主机无关。
   ctx.tools.register(defineTool({
     name: 'cosplay_show',
     description:
@@ -192,6 +197,7 @@ export function apply(ctx, config) {
       id: { type: 'string', description: '角色 id；省略时返回当前激活角色。' },
     },
     output: textOutput,
+    host: 'independent',
     async execute(args) {
       const state = read()
       const role = args.id ? findRole(state, args.id) : findRole(state, state.activeRole)
@@ -205,6 +211,7 @@ export function apply(ctx, config) {
     description: '列出角色库中全部角色及其激活状态（角色库管理，开关关闭时也可用）。',
     parameters: {},
     output: textOutput,
+    host: 'independent',
     async execute() {
       const state = read()
       const head = state.enabled ? 'Cosplay 模式：开启' : 'Cosplay 模式：关闭'
@@ -224,6 +231,7 @@ export function apply(ctx, config) {
       id: { type: 'string', required: true, description: '目标角色 id；传字符串 "null" 表示退出扮演。' },
     },
     output: textOutput,
+    host: 'independent',
     async execute(args) {
       const state = read()
       if (!state.enabled) {
@@ -255,6 +263,7 @@ export function apply(ctx, config) {
       mes_example: { type: 'string', description: '示例对话（few-shot）。' },
     },
     output: textOutput,
+    host: 'independent',
     async execute(args) {
       const state = read()
       // id 必须先算并传入：upsertRole 只在未提供 id 时生成，且生成带随机后缀；
@@ -274,6 +283,7 @@ export function apply(ctx, config) {
       id: { type: 'string', required: true, description: '要删除的角色 id。' },
     },
     output: textOutput,
+    host: 'independent',
     async execute(args) {
       const state = read()
       if (!findRole(state, args.id)) return `未找到角色: ${args.id}`
