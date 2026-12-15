@@ -1,7 +1,7 @@
 /**
  * dsh-cosplay — 主机侧核心插件（组合行 id: cosplay-core）。
  *
- * 形态：全局开关（Round 3 决策），状态源为 DSH 0.2.x 的 Config/表单模型。
+ * 形态：全局开关（Round 3 决策），状态源为 DSH 0.2.x/0.3.x 的 Config/表单模型。
  *   - 角色库与开关存放于本行 Config（profile 的 Cordis patch 中 `- id: cosplay-core`
  *     的 config 段），字段全部 volatile：写入只改运行时引用、不触发插件重载；
  *   - 读取统一走 Config 引用（schemastery 的 `.get()`；桩测试下退化为普通值），
@@ -16,6 +16,14 @@
  *
  * 本行是纯主机平面：不依赖任何 preset。全局生效范围含所有会话与子代理
  * （Round 3 已与用户确认）。
+ *
+ * 兼容性（0.2.x → 0.3.x）：
+ *   - 0.3.0 的 Typert Remote 装饰器仍把 marker 写到类原型上；0.2.x 的
+ *     “用空对象执行 initializer”写法会把 marker 误写到 Object.prototype，
+ *     这里改为用目标原型的临时实例执行 initializer；
+ *   - 端点描述符仍经 `ctx.typert.register()` 注册，同时保留标准 @Remote
+ *     marker，供 Gateway 的 source-mode 发现作为后备；
+ *   - 其余设置、systemPrompt、tools、skills 接口与 0.2.x 兼容。
  *
  * 兼容性（0.1.x → 0.2.x）：
  *   - 0.2.0 移除 `@deepseek-ai/dsh-settings` 的 `settingsNamespace` 与
@@ -79,7 +87,7 @@ const RoleCardSchema = z.object({
 
 /**
  * 本行 Config。字段全部 volatile：
- *   - 0.2.x 下只有 volatile 字段会出现在设置表单里（volatileForm 过滤）；
+ *   - 0.2.x/0.3.x 下只有 volatile 字段会出现在设置表单里（volatileForm 过滤）；
  *   - volatile-only 变更由 loader 原地提交进运行时引用，不重启插件；
  *   - schemastery 无 null 类型：activeRole 以空串表示"未选择"（存储层），
  *     store 层内部仍用 null 语义，写入时序列化为空串。
@@ -147,23 +155,27 @@ const textOutput = {
 // （dsh-at-file 同款模式）。codec 使用 { mode: 'strict' } + 极简透传 schema。
 
 /**
- * 以纯 JS 应用 TC39 现代装饰器 @Remote（0.2.x 形态）。
- * `Remote(method, context)` 是标准装饰器：框架经 `__esDecorate` 调用它；这里手工
- * 传入等价 context 直接调用，并立即以空 this 跑一次 initializer，把 marker 写到
- * **原型**上——0.2.x 的 mark()/remoteMethods() 都从原型读该 descriptor。
+ * 以纯 JS 应用 TC39 标准方法装饰器 @Remote。
+ * 装饰器的 initializer 通过 `this` 的原型查找并写 marker；这里给一个以目标
+ * 类原型为原型的临时实例执行 initializer，marker 才会落到目标类原型上。
+ * 不能用普通 `{}`：那样原型是 Object.prototype，会把 marker 写到全局原型上，
+ * 目标服务反而不被 `remoteMethods()` 发现。
  */
 function markRemoteMethod(proto, methodName) {
-  const marker = {
+  const initializers = []
+  const context = {
     kind: 'method',
     name: methodName,
     static: false,
     private: false,
     addInitializer(fn) {
-      fn.call({})
+      initializers.push(fn)
     },
   }
   try {
-    Remote(proto[methodName], marker)
+    Remote(proto[methodName], context)
+    const instance = Object.create(proto)
+    for (const initializer of initializers) initializer.call(instance)
   } catch (error) {
     // 形态差异不该阻断插件加载，但要留下可诊断记录
     console.warn(`[dsh-cosplay] Remote marker 失败（${methodName}）: ${error?.message ?? error}`)
@@ -329,9 +341,19 @@ export function apply(ctx, config) {
   // ── typert Remote（设置页数据通道；同时注册 `cosplay` 服务） ───────────────
   new CosplayRuntime(ctx, read, write)
   ctx.effect(() => {
-    const dispose = ctx.typert.register(TYPERT_MANIFEST)
-    return () => {
-      void dispose()
+    if (typeof ctx.typert?.register !== 'function') {
+      console.warn('[dsh-cosplay] ctx.typert.register 不可用，改用 @Remote marker 发现端点')
+      return () => {}
+    }
+    try {
+      const dispose = ctx.typert.register(TYPERT_MANIFEST)
+      return () => {
+        void dispose()
+      }
+    } catch (error) {
+      // marker 已正确写到服务原型上，Gateway 仍可通过 source-mode 发现端点
+      console.warn(`[dsh-cosplay] typert manifest 注册失败，改用 @Remote marker 发现端点: ${error?.message ?? error}`)
+      return () => {}
     }
   }, 'dsh-cosplay: typert manifest')
 
