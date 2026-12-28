@@ -13,8 +13,8 @@
  *      否则客户端 `requireStrictInputs` 会让 `$mount` 抛错；result 可用 `src-json`。
  *   2. 挂载必须由 async `apply` 自身 await 并 return disposer；**不要**包在
  *      `ctx.effect(async () => ...)` 里——那里抛出的 rejection 会被 cordis 静默吞掉。
- *   3. 挂载后直接用 `ctx.remote.cosplay` 取命名空间；**不要**在本插件 inject
- *      `remote.cosplay`（自挂自取会自依赖死锁）。
+ *   3. 挂载后用 `ctx.get('remote:cosplay')`（旧版回退 `ctx.get('remote.cosplay')`）
+ *      取命名空间；**不要**在本插件 inject 命名空间本身（自挂自取会自依赖死锁）。
  *
  * 格式为 __ModuleLoader__ 的 CJS-factory 形式（id 必须等于包名，与内置客户端包一致）。
  */
@@ -151,17 +151,19 @@ window.__ModuleLoader__.load({
       /**
        * 挂载本插件的 Remote 命名空间并注册设置页分区。
        *
-       * 0.2.x 的三条硬约束（全部踩过坑，依据运行时实现）：
+       * 0.2.x / 0.4.x 的三条硬约束（全部踩过坑，依据运行时实现）：
        *   1. **不要**用 `ctx.effect(async () => { await ctx.remote.$mount(...) })` 包挂载。
        *      cordis 的 effect 收尾是 `task?.catch(() => dispose()).catch(logger.error)`，
        *      第一个 catch 会返回 undefined，于是 rejection 连 logger 都到不了——浏览器侧
        *      只表现为设置页永远"加载中…"。改为让 apply 自身 async 并 return disposer，
        *      失败会把 fiber 置为 FAILED 并出现在插件面板的失败清单里。
-       *   2. 读取 `ctx.remote.<ns>` 前**必须**用 `ctx.inject(['remote.<ns>'], cb)` 声明，
-       *      否则 Reflect 会抛 `cannot get property "remote.cosplay" without inject`。
-       *   3. 注入必须在 `$mount` **之后**发起：注入发生在 apply 体内，此时 fiber 已在
-       *      激活流程中，若在插件顶层 inject 自己的命名空间会自依赖死锁。挂载完成后
-       *      该服务已存在，`ctx.inject` 随即解析。
+       *   2. 关联服务键在 0.2.x 是 `remote.cosplay`，在 0.4.x 是 `remote:cosplay`
+       *      （属性访问仍是点号）。这里用 `ctx.get()` 读取（不受 inject 访问检查
+       *      限制，且不会触发 Reflect 的 `cannot get property ... without inject`），
+       *      两个键依次回退，从而同时兼容两代运行时。
+       *   3. `slots` 的注入必须在 `$mount` **之后**发起：此时命名空间已挂载成功，
+       *      `ctx.inject(['slots'], …)` 随即解析；若在插件顶层 inject 自己的命名空间
+       *      会自依赖死锁。命名空间本身用 `ctx.get` 读取，无需声明依赖。
        * @param ctx - 客户端插件上下文。
        * @returns 卸载函数。
        */
@@ -177,9 +179,9 @@ window.__ModuleLoader__.load({
         }
         try {
           const disposeRemote = await ctx.remote.$mount(COSPLAY_REMOTE)
-          // 挂载已就绪，现在声明依赖并消费命名空间（见上文第 2/3 条）
-          const ui = ctx.inject(['remote.cosplay', 'slots'], (child) => {
-            const remote = child.remote?.cosplay
+          // 挂载已就绪，现在等待 slots 并消费命名空间（见上文第 2/3 条）
+          const ui = ctx.inject(['slots'], (child) => {
+            const remote = child.get('remote:cosplay') ?? child.get('remote.cosplay')
             if (remote === undefined) {
               throw new Error('the cosplay Remote namespace did not resolve after mount')
             }

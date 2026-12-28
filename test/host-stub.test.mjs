@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { apply, Config, ENTRY_ID, PERSONA_SECTION_ADDON } from '../src/index.js'
 import { DEFAULT_ROLES } from '../src/store.js'
+import { remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_ROLE_ID = DEFAULT_ROLES[0].id
@@ -73,7 +74,9 @@ function createStub() {
     },
     // Service 基类构造时会调用 ctx.reflect.provide(name, instance, check)
     reflect: {
-      provide() {
+      provide(name, instance) {
+        events.provided = events.provided ?? {}
+        events.provided[name] = instance
         return () => {}
       },
       get() {
@@ -304,8 +307,27 @@ await check('客户端契约：参数 codec 为 strict 且带 create()，result 
   // 挂载不得包在 ctx.effect(async …) 里：那里的 rejection 会被 cordis 静默吞掉
   assert.doesNotMatch(code, /ctx\.effect\(\s*async/, '挂载不得包在 ctx.effect(async …) 中')
   assert.match(code, /async\s+apply\(ctx\)/, 'apply 应为 async 并 return disposer')
-  // 读取命名空间前必须用 ctx.inject 声明
-  assert.match(code, /ctx\.inject\(\s*\[\s*'remote\.cosplay'/, '读取 remote.cosplay 前必须 ctx.inject 声明')
+  // 关联服务键跨 0.2/0.4 两代不同：用 ctx.get 依次尝试两个键
+  assert.match(code, /ctx\.inject\(\s*\[\s*'slots'\s*\]/, '挂载后应等待 slots 服务')
+  assert.match(code, /child\.get\(\s*'remote:cosplay'\s*\)/, '应尝试 0.4.x 的 remote:cosplay 服务键')
+  assert.match(code, /child\.get\(\s*'remote\.cosplay'\s*\)/, '应回退到 0.2.x 的 remote.cosplay 服务键')
+})
+
+// ⑪ @Remote marker 必须落在 cosplay 服务自身原型上，且不能写脏 Object.prototype
+await check('Remote marker：六个方法写到服务原型，且不污染 Object.prototype', async () => {
+  const { ctx, config, events } = createStub()
+  apply(ctx, config)
+  const service = events.provided?.cosplay
+  assert.ok(service, 'cosplay 服务应已注册')
+  assert.deepEqual(
+    remoteMethods(service).map((marker) => marker.method).sort(),
+    ['getState', 'removeRole', 'setActiveRole', 'setEnabled', 'setThinkingStyle', 'upsertRole'],
+  )
+  assert.equal(
+    Object.getOwnPropertyDescriptor(Object.prototype, '@deepseek-ai/dsh-typert-protocol/remote-methods'),
+    undefined,
+    'marker 不应写到 Object.prototype',
+  )
 })
 
 let failed = 0
