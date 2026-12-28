@@ -1,7 +1,7 @@
 /**
  * dsh-cosplay — 主机侧核心插件（组合行 id: cosplay-core）。
  *
- * 形态：全局开关（Round 3 决策），状态源为 DSH 0.2.x 的 Config/表单模型。
+ * 形态：全局开关（Round 3 决策），状态源为 DSH 0.2.x–0.4.x 的 Config/表单模型。
  *   - 角色库与开关存放于本行 Config（profile 的 Cordis patch 中 `- id: cosplay-core`
  *     的 config 段），字段全部 volatile：写入只改运行时引用、不触发插件重载；
  *   - 读取统一走 Config 引用（schemastery 的 `.get()`；桩测试下退化为普通值），
@@ -147,10 +147,11 @@ const textOutput = {
 // （dsh-at-file 同款模式）。codec 使用 { mode: 'strict' } + 极简透传 schema。
 
 /**
- * 以纯 JS 应用 TC39 现代装饰器 @Remote（0.2.x 形态）。
+ * 以纯 JS 应用 TC39 现代装饰器 @Remote（0.4.x 形态）。
  * `Remote(method, context)` 是标准装饰器：框架经 `__esDecorate` 调用它；这里手工
- * 传入等价 context 直接调用，并立即以空 this 跑一次 initializer，把 marker 写到
- * **原型**上——0.2.x 的 mark()/remoteMethods() 都从原型读该 descriptor。
+ * 传入等价 context 直接调用，并立即跑一次 initializer。initializer 里的 `this`
+ * 必须是目标类的实例，`Object.getPrototypeOf(this)` 才会是目标原型——0.4.x 的
+ * mark()/remoteMethods() 都从该原型读版本化 descriptor。
  */
 function markRemoteMethod(proto, methodName) {
   const marker = {
@@ -159,7 +160,7 @@ function markRemoteMethod(proto, methodName) {
     static: false,
     private: false,
     addInitializer(fn) {
-      fn.call({})
+      fn.call(Object.create(proto))
     },
   }
   try {
